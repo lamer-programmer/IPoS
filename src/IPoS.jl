@@ -428,8 +428,6 @@ end
 
 
 function grad_solve1!(ip::DiscreteInverseProblem, max_it::Int64, γ::Float64, q_ref::AbstractMatrix)
-    println(γ)
-
     dp = DiscreteDirectProblem(ip)
     ap = DiscreteAdjointProblem(ip)
 
@@ -463,10 +461,10 @@ function grad_solve1!(ip::DiscreteInverseProblem, max_it::Int64, γ::Float64, q_
         generate_receivers_data!(dp, ip.receivers_coords, ip.receivers_data_curr)
 
         history[i] = J(ip.receivers_data_curr, ip.receivers_data_ref, temp1)
-        if i % 100 == 0
-            println("Iteration = ", i)
-            # display(plot(history[1:i], yaxis=:log, xlabel="Iterations", ylabel="J", legend=false,))
-        end
+        # if i % 100 == 0
+        #     println("Iteration = ", i)
+        #     # display(plot(history[1:i], yaxis=:log, xlabel="Iterations", ylabel="J", legend=false,))
+        # end
 
         calc_adjoint_values!(ap)
         calc_grads!(ap, grads)
@@ -494,7 +492,7 @@ function grad_solve1!(ip::DiscreteInverseProblem, max_it::Int64, γ::Float64, q_
         # q_old .= q
     end
 
-    println(history[length(history) - 1])
+    # println(history[length(history) - 1])
     return (history, history_q)
 end
 
@@ -592,6 +590,17 @@ function coords2idxs(coords::Vector{CartesianIndex{2}}, rows::Int64)::Vector{Int
     return idxs
 end
 
+function coords2idxsm1(coords::Vector{CartesianIndex{2}}, rows::Int64)::Vector{Int64}
+    n = length(coords)
+    idxs::Vector{Int64} = zeros(Int64, n)
+
+    for i in 1:n
+        idxs[i] = (coords[i][2] - 2) * (rows - 2) + coords[i][1] - 1
+    end
+
+    return idxs
+end
+
 
 # вычисляет матрицу системы уравнений для матричного метода
 function compute_sysmat(ip::DiscreteInverseProblem)::Matrix{Float64}
@@ -611,18 +620,19 @@ function compute_sysmat(ip::DiscreteInverseProblem)::Matrix{Float64}
 
     c_prev::Matrix{Float64} = Matrix{Float64}(I, nd * nd, nd * nd)
     c_curr::Matrix{Float64} = zeros(Float64, nd * nd, nd * nd)
-    d::Matrix{Float64} = zeros(nt * nk, nd * nd)
+    d::Matrix{Float64} = zeros(nt * nk, (nd - 2) * (nd - 2))
 
+    rec_idxsm1::Vector{Int64} = coords2idxsm1(ip.receivers_coords, nd)
     rec_idxs::Vector{Int64} = coords2idxs(ip.receivers_coords, nd)
 
     # заполняем первый временной блок. Матрица C1 -- единичная
-    for k in 1 : nk
-        d[k, rec_idxs[k]] = 1.0
+    for k in 1:nk
+        d[k, rec_idxsm1[k]] = 1.0
     end
 
-    # заполняем второй временной блок. Матрица C2 = 1/2B
-    for j in 2 : nd - 1
-        for i in 2 : nd - 1
+    # заполняем второй временной блок. Матрица C2 = 1/2 B
+    for j in 2:(nd-1)
+        for i in 2:(nd-1)
             idx_center = (j - 1) * nd + i
             idx_up = (j - 1) * nd + i + 1
             idx_down = (j - 1) * nd + i - 1
@@ -630,30 +640,32 @@ function compute_sysmat(ip::DiscreteInverseProblem)::Matrix{Float64}
             idx_right = j * nd + i
 
             c_curr[idx_center, idx_center] = 1 - 0.5 * (
-                c2_v[i, j - 1] + c2_v[i - 1, j - 1] + c2_h[i - 1, j] + c2_h[i - 1, j - 1]
+                c2_v[i, j-1] + c2_v[i-1, j-1] + c2_h[i-1, j] + c2_h[i-1, j-1]
             )
 
-            c_curr[idx_center, idx_up] = 0.5 * c2_v[i, j - 1]
+            c_curr[idx_center, idx_up] = 0.5 * c2_v[i, j-1]
             c_curr[idx_center, idx_down] = 0.5 * c2_v[i-1, j-1]
             c_curr[idx_center, idx_left] = 0.5 * c2_h[i-1, j-1]
             c_curr[idx_center, idx_right] = 0.5 * c2_h[i-1, j]
         end
     end
 
-    for k in 1 : nk
-        for i in 1 : (nd * nd)
-            d[nk + k, i] = c_curr[rec_idxs[k], i]
+    for k in 1:nk
+        for j in 2:(nd-1)
+            for i in 2:(nd-1)
+                d[nk+k, (j-2)*(nd-2)+i-1] = c_curr[rec_idxs[k], (j-1)*nd+i]
+            end
         end
     end
 
     # заполняем остальные временные блоки. Матрица Cn = BC(n-1) - C(n-2)
-    for n in 3 : nt
-        @tturbo for j1 in 2 : nd - 1
-            for i1 in 2 : nd - 1
+    for n in 3:nt
+        @tturbo for j1 in 2:(nd-1)
+            for i1 in 2:(nd-1)
                 idx_current = (j1 - 1) * nd + i1
 
-                for j2 in 2 : nd - 1
-                    for i2 in 2 : nd - 1
+                for j2 in 2:(nd-1)
+                    for i2 in 2:(nd-1)
                         idx_center = (j2 - 1) * nd + i2
                         idx_up = (j2 - 1) * nd + i2 + 1
                         idx_down = (j2 - 1) * nd + i2 - 1
@@ -662,10 +674,10 @@ function compute_sysmat(ip::DiscreteInverseProblem)::Matrix{Float64}
 
                         c_prev[idx_current, idx_center] = -c_prev[idx_current, idx_center] +
                             2 * c_curr[idx_current, idx_center] + (
-                                c2_v[i2, j2 - 1] * (c_curr[idx_current, idx_up] - c_curr[idx_current, idx_center]) -
-                                c2_v[i2 - 1, j2 - 1] * (c_curr[idx_current, idx_center] - c_curr[idx_current, idx_down]) + 
-                                c2_h[i2 - 1, j2] * (c_curr[idx_current, idx_right] - c_curr[idx_current, idx_center]) - 
-                                c2_h[i2 - 1, j2 - 1] * (c_curr[idx_current, idx_center] - c_curr[idx_current, idx_left])
+                                c2_v[i2, j2-1] * (c_curr[idx_current, idx_up] - c_curr[idx_current, idx_center]) -
+                                    c2_v[i2-1, j2-1] * (c_curr[idx_current, idx_center] - c_curr[idx_current, idx_down]) +
+                                    c2_h[i2-1, j2] * (c_curr[idx_current, idx_right] - c_curr[idx_current, idx_center]) -
+                                    c2_h[i2-1, j2-1] * (c_curr[idx_current, idx_center] - c_curr[idx_current, idx_left])
                             )
                     end
                 end
@@ -675,18 +687,18 @@ function compute_sysmat(ip::DiscreteInverseProblem)::Matrix{Float64}
         c_prev, c_curr = c_curr, c_prev
 
         for k in 1:nk
-            for i in 1:(nd*nd)
-                d[nk * (n - 1) + k, i] = c_curr[rec_idxs[k], i]
+            for j in 2:(nd-1)
+                for i in 2:(nd-1)
+                    d[nk*(n-1)+k, (j-2)*(nd-2)+i-1] = c_curr[rec_idxs[k], (j-1)*nd+i]
+                end
             end
         end
-
-        println(n)
     end
 
     return d
 end
 
-function compute_sysmat1(ip::DiscreteInverseProblem)::Matrix{Float64}
+function compute_sysmat1(ip::DiscreteInverseProblem; rtol=nothing)::Matrix{Float64}
     nt = ip.nt
     nd = ip.nd
     nk = length(ip.receivers_coords)
@@ -775,13 +787,14 @@ function compute_sysmat1(ip::DiscreteInverseProblem)::Matrix{Float64}
                 end
             end
         end
-
-        println(n)
     end
     
-    d_inv = pinv(d, rtol=1e-2) # автоматическое урезание до приличного числа обусловленности
-
-    return d_inv
+    if isnothing(rtol)
+        return pinv(d)
+    else
+        return pinv(d, rtol=rtol) # автоматическое урезание до приличного числа обусловленности
+    end
+    # return d_inv
 end
 
 function mat_solve(d::Matrix{Float64}, f::Matrix{Float64})::Matrix{Float64}
